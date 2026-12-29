@@ -13,7 +13,8 @@ const context = await esbuild.context({
   logLevel: "info",
   sourcemap: production ? false : "inline",
   treeShaking: true,
-  outfile: "main.js"
+  // Legacy TypeScript is incomplete; never overwrite the distributed runtime.
+  outfile: ".legacy-build/main.js"
 });
 
 if (production) {

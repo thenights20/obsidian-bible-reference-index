@@ -1,5 +1,31 @@
 # Histórico de versões
 
+## 0.9.34 — 29/12/2026 (estável)
+
+- Promove a versão 0.9.34-beta.5 após autorização do proprietário.
+- Runtime e CSS idênticos aos arquivos testados na beta; inclui as correções e limitações descritas na seção seguinte.
+- 11 testes automatizados aprovados; validação em dispositivos reais continua pendente.
+- Mantém o identificador do plugin e o requisito mínimo de versão do Obsidian.
+
+## 0.9.34-beta.5 — 29/12/2026 (auditoria, não publicada)
+
+### Correções
+- Busca textual: cancela consultas obsoletas; continua mesmo se uma nota for inacessível; usa cache LRU limitado a 96 notas e 2 milhões de caracteres normalizados/originais; invalida por alteração, exclusão e renomeação; mantém o limite de 500 resultados e sinaliza quando atingido. Exclui o callout do mini-índice e produz trechos próximos ao termo buscado.
+- Navegação: botão Voltar ao índice restrito à nota-alvo, sem reinstalações por temporizadores; restaura o estado da busca/livro quando o bloco é recriado e tenta restaurar a rolagem; funciona também a partir da busca textual. Remove botão no unload; CSS respeita área segura móvel.
+- Índice: 66 livros preservados; forma com capítulo explícito e implícito dos livros de capítulo único compartilha a chave canônica (ex.: Judas 5 / Judas 1:5).
+- Sincronização: alterações no corpo passam por Vault.process para não sobrescrever uma edição interveniente; revalidação de caminho/conteúdo, limpeza de timers e fila sequencial de gravações de configurações. Falha em uma nota existente não interrompe a importação das demais. Remove APIs Object.hasOwn/Array.at em trechos que as utilizavam.
+- Transcrições VTT: apenas blocos com timestamp são considerados; metadados, comentários, IDs de cue e timestamps internos não entram na transcrição.
+- EPUB: verifica diretório central, tamanhos, caminhos, duplicações, entradas criptografadas e limites de memória; descompactação com limite de saída e cache reduzido; evita duplicar blocos aninhados. Limites conservadores: arquivo de até 100 MiB, entrada de 16 MiB, total declarado de 120 MiB e 10.000 entradas. Não resolve falta de DecompressionStream no sistema.
+- Atualizador beta: fixa os três downloads no mesmo SHA de dev, rejeita downgrade/manifest incompatível, usa requestUrl, grava manifest por último, verifica leitura e restaura arquivos anteriores se falhar. Não toca em data.json. A restauração é em memória, não é transação resistente à interrupção abrupta do processo; não há assinatura criptográfica independente.
+- Build: impede que o esbuild legado sobrescreva main.js. O runtime distribuído é preservado como fonte canônica provisória; npm run build valida o JavaScript via V8, verifica símbolos essenciais e empacota em dist/ com hashes SHA-256. A compilação do TypeScript antigo passa a produzir .legacy-build/main.js. Não houve reconciliação integral de src/ com o runtime moderno.
+
+### Comparação e validação
+- Base dev: f6e623c0f7e6a7b2023272ba3cb4ad889cd1fe51 (0.9.34-beta.4); main: 133667e2bd778e6c8e571ae963dea8c5bb1c532b (0.9.33). Dev está 15 commits à frente e 2 atrás; a divergência exclusiva de main é o workflow de release estável. Não mesclar automaticamente.
+- Testes do runtime: 11 cenários automatizados usando Node e APIs Obsidian simuladas, cobrindo pesquisa, índice, VTT, EPUB, sincronização, retorno e rollback. npm run test:runtime e npm run build concluídos.
+- A suíte TypeScript/Vitest/ESLint anterior e testes reais no Obsidian (iOS, Android, macOS, Windows, sincronização entre dispositivos, Google Drive e JW.org ao vivo) não foram executados neste ambiente. Não se afirma compatibilidade integral com dispositivos nem ganho percentual de desempenho.
+- Pendências: validar retorno em painéis divididos e rolagem após busca assíncrona; testar EPUBs reais, migrações de notas e conflitos de sincronização; consolidar fontes TS em etapa própria; validar todos os limites com acervos grandes. Nenhuma alteração em vault real, main ou dev, nem release publicada.
+- Instalação de teste manual: em um vault de teste, com backup, substituir apenas main.js, manifest.json e styles.css da branch de auditoria. A função de atualização automática continua referenciando dev.
+
 ## 0.6.6
 
 - Ajusta a miniatura das transcrições para preservar a proporção original, sem zoom ou corte.
