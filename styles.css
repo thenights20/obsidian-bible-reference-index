@@ -5484,3 +5484,13 @@
 
 /* Beta 0.9.34-beta.3: botão voltar reforçado no desktop. */
 .indice-nights-back-to-index { position:fixed !important; top:54px !important; right:22px !important; z-index:2147483647 !important; display:inline-flex !important; visibility:visible !important; opacity:1 !important; }
+
+/* 0.9.34-beta.5: navigation respects mobile safe areas and modal layers. */
+.indice-nights-back-to-index {
+  top: calc(54px + env(safe-area-inset-top, 0px)) !important;
+  right: calc(12px + env(safe-area-inset-right, 0px)) !important;
+  z-index: 30 !important;
+  max-width: calc(100vw - 32px);
+  min-height: 44px;
+}
+.indice-nights-back-to-index:disabled { opacity: .6 !important; }

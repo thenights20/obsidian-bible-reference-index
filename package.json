@@ -4,11 +4,13 @@
   "description": "Índice bíblico e biblioteca local de transcrições em português para o Obsidian.",
   "main": "main.js",
   "scripts": {
-    "build": "node esbuild.config.mjs production",
+    "build": "node tools/build-runtime.mjs",
     "dev": "node esbuild.config.mjs",
     "test": "vitest run",
     "lint": "eslint src tests",
-    "check": "tsc --noEmit && npm run lint && npm test && npm run build"
+    "check": "tsc --noEmit && npm run lint && npm test && npm run test:runtime && npm run build",
+    "build:legacy": "node esbuild.config.mjs production",
+    "test:runtime": "node --test tests/runtime-audit.test.cjs"
   },
   "keywords": [
     "obsidian",

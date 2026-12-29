@@ -182,7 +182,7 @@ function parseMatch(match) {
   if (!Number.isFinite(chapter) || !Number.isFinite(verse) || chapter < 1 || verse < 1) return null;
   const suffix = normalizeSuffix((_a = match[4]) != null ? _a : "");
   const display = secondNumber ? `${book.name} ${chapter}:${verse}${suffix}` : `${book.name} ${verse}${suffix}`;
-  const key = normalizeText(display).replace(/\s/g, "");
+  const key = normalizeText(SINGLE_CHAPTER_BOOKS.has(book.name) && chapter === 1 ? `${book.name} 1:${verse}${suffix}` : display).replace(/\s/g, "");
   return { display, key, book: book.name, bookOrder: book.order, chapter, verse };
 }
 function findReferencesInText(text) {
@@ -275,8 +275,7 @@ async function citationBlockFor(app, path, reference, repairIfNeeded = true) {
     if (repairIfNeeded && findReferencesInText(content).some((location) => location.reference.key === reference.key)) {
       const repaired = synchronizeMiniIndex(content).content;
       if (repaired !== content) {
-        await app.vault.modify(file, repaired);
-        content = repaired;
+        content = await app.vault.process(file, current => synchronizeMiniIndex(current).content);
       }
 
       parsed = citationCandidates(content);
@@ -296,93 +295,78 @@ async function citationBlockFor(app, path, reference, repairIfNeeded = true) {
   return null;
 }
 
+let indiceNightsReturnContext = null;
+let indiceNightsPendingIndexState = null;
+let indiceNightsNavigationToken = 0;
 function indiceNightsActiveScrollContainer() {
-  return document.querySelector('.workspace-leaf.mod-active .markdown-preview-view') ||
-    document.querySelector('.workspace-leaf.mod-active .view-content');
+  return document.querySelector(".workspace-leaf.mod-active .markdown-preview-view") ||
+    document.querySelector(".workspace-leaf.mod-active .cm-scroller") ||
+    document.querySelector(".workspace-leaf.mod-active .view-content");
 }
-
-function indiceNightsCaptureIndexReturn(app, sourcePath) {
-  const scroller = indiceNightsActiveScrollContainer();
-  const activePath = app.workspace.getActiveFile()?.path || "";
-  return {
-    sourcePath: sourcePath || activePath,
-    scrollTop: scroller instanceof HTMLElement ? scroller.scrollTop : 0
-  };
-}
-
 function indiceNightsRemoveBackButton() {
-  document.querySelectorAll('.indice-nights-back-to-index').forEach((el) => el.remove());
+  document.querySelectorAll(".indice-nights-back-to-index").forEach(el => el.remove());
 }
-
-function indiceNightsRestoreIndexPosition(app, context) {
-  const restore = () => {
-    const scroller = indiceNightsActiveScrollContainer();
-    if (scroller instanceof HTMLElement) scroller.scrollTop = context.scrollTop || 0;
-  };
-  window.setTimeout(restore, 40);
-  window.setTimeout(restore, 180);
-  window.setTimeout(restore, 420);
-}
-
-function indiceNightsInstallBackButton(app, context) {
+function indiceNightsClearReturn() {
+  indiceNightsNavigationToken++;
+  indiceNightsReturnContext = null;
   indiceNightsRemoveBackButton();
-  if (!context?.sourcePath) {
-    console.warn('Indice Nights: sem caminho de retorno para o índice');
+}
+function indiceNightsRefreshBackButton(app) {
+  const context = indiceNightsReturnContext;
+  if (!context || app.workspace.getActiveFile()?.path !== context.targetPath) {
+    indiceNightsRemoveBackButton();
     return;
   }
-
-  window.__indiceNightsReturnContext = context;
-  const button = document.createElement('button');
-  button.className = 'indice-nights-back-to-index';
-  button.type = 'button';
-  button.setAttribute('aria-label', 'Voltar ao índice na posição anterior');
-  button.textContent = '← Voltar ao índice';
-  Object.assign(button.style, {
-    position: 'fixed', top: '54px', right: '22px', zIndex: '2147483647',
-    display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '10px 14px',
-    borderRadius: '999px', border: '1px solid var(--interactive-accent)',
-    background: 'var(--background-primary)', color: 'var(--text-accent)',
-    boxShadow: '0 8px 28px rgba(0,0,0,.35)', fontWeight: '700', fontSize: '13px',
-    cursor: 'pointer', opacity: '1', visibility: 'visible', pointerEvents: 'auto'
-  });
-
-  button.addEventListener('click', async () => {
+  if (document.querySelector(".indice-nights-back-to-index")) return;
+  const button = document.createElement("button");
+  button.className = "indice-nights-back-to-index";
+  button.type = "button";
+  button.setAttribute("aria-label", "Voltar ao índice na posição anterior");
+  button.textContent = "← Voltar ao índice";
+  button.addEventListener("click", async () => {
     button.disabled = true;
     try {
-      await app.workspace.openLinkText(context.sourcePath, '', false);
-      indiceNightsRestoreIndexPosition(app, context);
-      window.__indiceNightsReturnContext = null;
-      indiceNightsRemoveBackButton();
+      if (context.viewState) indiceNightsPendingIndexState = { ...context.viewState, sourcePath: context.sourcePath };
+      await app.workspace.openLinkText(context.sourcePath, "", false);
+      if (indiceNightsReturnContext !== context) return;
+      indiceNightsClearReturn();
+      const token = indiceNightsNavigationToken;
+      const restore = () => {
+        if (token !== indiceNightsNavigationToken || app.workspace.getActiveFile()?.path !== context.sourcePath) return;
+        const scroller = indiceNightsActiveScrollContainer();
+        if (scroller) scroller.scrollTop = context.scrollTop;
+      };
+      restore();
+      window.requestAnimationFrame(restore);
     } catch (error) {
+      indiceNightsPendingIndexState = null;
       button.disabled = false;
-      console.warn('Indice Nights: falha ao voltar ao índice', error);
+      new import_obsidian6.Notice("Não foi possível voltar ao índice.");
+      console.warn("Indice Nights: falha ao voltar", error);
     }
   });
   document.body.appendChild(button);
 }
-
-async function openCitationTarget(app, path, reference, sourcePath = "", modEvent = false) {
-  const returnContext = indiceNightsCaptureIndexReturn(app, sourcePath);
-  const blockId = await citationBlockFor(app, path, reference, true);
-  const target = blockId ? `${path}#^${blockId}` : path;
-
-  window.__indiceNightsReturnContext = returnContext;
-  await app.workspace.openLinkText(target, sourcePath, modEvent);
-  const reinstall = () => {
-    const saved = window.__indiceNightsReturnContext || returnContext;
-    indiceNightsInstallBackButton(app, saved);
-  };
-  reinstall();
-  window.requestAnimationFrame(reinstall);
-  window.setTimeout(reinstall, 100);
-  window.setTimeout(reinstall, 350);
-  window.setTimeout(reinstall, 900);
-
-  if (!blockId) {
-    new import_obsidian6.Notice(
-      `Abri a transcrição, mas não consegui localizar o parágrafo exato de ${reference.display}.`,
-      5000
-    );
+async function openCitationTarget(app, path, reference, sourcePath = "", modEvent = false, viewState = null) {
+  indiceNightsClearReturn();
+  indiceNightsPendingIndexState = null;
+  const token = indiceNightsNavigationToken;
+  const activePath = app.workspace.getActiveFile()?.path || "";
+  const scroller = indiceNightsActiveScrollContainer();
+  const context = { sourcePath: sourcePath || activePath, targetPath: path, scrollTop: scroller?.scrollTop || 0, viewState };
+  try {
+    const blockId = reference ? await citationBlockFor(app, path, reference, true) : null;
+    if (token !== indiceNightsNavigationToken || (app.workspace.getActiveFile()?.path || "") !== activePath) return;
+    await app.workspace.openLinkText(blockId ? `${path}#^${blockId}` : path, sourcePath, modEvent);
+    if (token !== indiceNightsNavigationToken) return;
+    if (context.sourcePath && context.sourcePath !== path) {
+      indiceNightsReturnContext = context;
+      indiceNightsRefreshBackButton(app);
+    }
+    if (reference && !blockId) new import_obsidian6.Notice("Parágrafo exato não localizado; a nota foi aberta.");
+  } catch (error) {
+    console.warn("Indice Nights: falha ao abrir nota", path, error);
+    new import_obsidian6.Notice("Não foi possível abrir a nota.");
   }
 }
 
@@ -485,67 +469,85 @@ var BibleIndex = class {
     );
     return this.createSnapshot(references);
   }
-  async searchNoteContents(search, limit = 500) {
+  async searchNoteContents(search, limit = 500, isCancelled = () => false) {
     this.ensureInitialized();
     const query = normalizeText(search);
-    if (!query) return [];
-    const terms = query.split(/\s+/).map((term) => term.trim()).filter(Boolean);
-    const recordsByPath = new Map(this.notes);
-
-    for (const file of this.app.vault.getMarkdownFiles()) {
-      if (!this.accepts(file.path) || recordsByPath.has(file.path)) continue;
-      recordsByPath.set(file.path, {
-        file,
-        note: { path: file.path, title: file.basename, section: sectionFor(file.path, this.config.folder) },
-        references: []
-      });
-    }
-
-    const records = [...recordsByPath.values()];
+    if (!query || limit <= 0 || isCancelled()) return [];
+    const terms = [...new Set(query.split(/\s+/))];
+    const records = this.app.vault.getMarkdownFiles().filter(file => this.accepts(file.path))
+      .map(file => ({ file, note: { path: file.path, title: file.basename, section: sectionFor(file.path, this.config.folder) } }))
+      .sort((a, b) => a.note.section.localeCompare(b.note.section, "pt-BR") || a.note.title.localeCompare(b.note.title, "pt-BR") || a.note.path.localeCompare(b.note.path));
     const matches = [];
-    const batchSize = 20;
-    for (let start = 0; start < records.length && matches.length < limit; start += batchSize) {
-      const batch = records.slice(start, start + batchSize);
-      const contents = await Promise.all(batch.map(async (record) => {
-        const markdown = await this.app.vault.cachedRead(record.file);
-        const clean = markdown
-          .replace(/^---\s*\n[\s\S]*?\n---\s*\n?/, '')
-          .replace(/<!-- mini-indice-inicio -->[\s\S]*?<!-- mini-indice-fim -->/g, '')
-          .replace(new RegExp('\x60{3}[\\s\\S]*?\x60{3}', 'g'), ' ')
-          .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-          .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-          .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, '$1')
-          .replace(/\[\[([^\]]+)\]\]/g, '$1')
-          .replace(/^\^[-\w]+\s*$/gm, '')
-          .replace(/^#{1,6}\s+/gm, '')
-          .replace(/^>\s?/gm, '')
-          .replace(/[\*_~\x60]/g, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        return { clean, normalized: normalizeText(clean) };
-      }));
-
-      for (let index = 0; index < batch.length && matches.length < limit; index += 1) {
-        const record = batch[index];
-        const content = contents[index];
-        if (!record || !content) continue;
-        if (!terms.every((term) => content.normalized.includes(term))) continue;
-
-        const rawSentences = content.clean.match(/[^.!?…]+[.!?…]+|[^.!?…]+$/g) || [content.clean];
-        let bestSentence = rawSentences.find((sentence) => {
-          const normalized = normalizeText(sentence);
-          return terms.every((term) => normalized.includes(term));
-        });
-        if (!bestSentence) {
-          bestSentence = rawSentences.find((sentence) => terms.some((term) => normalizeText(sentence).includes(term))) || content.clean;
+    for (let start = 0; start < records.length && matches.length < limit; start += 12) {
+      if (isCancelled()) return [];
+      const batch = records.slice(start, start + 12);
+      const contents = await Promise.all(batch.map(async ({ file }) => {
+        if (isCancelled()) return null;
+        try { return await this.searchContentFor(file); }
+        catch (error) {
+          console.warn("Indice Nights: nota indisponível na pesquisa", file.path, error);
+          return null;
         }
-        bestSentence = bestSentence.trim();
-        if (bestSentence.length > 360) bestSentence = bestSentence.slice(0, 357).trimEnd() + '…';
-        matches.push({ ...record.note, sentence: bestSentence });
+      }));
+      if (isCancelled()) return [];
+      for (let i = 0; i < batch.length && matches.length < limit; i++) {
+        const content = contents[i];
+        if (!content || !terms.every(term => content.normalized.includes(term))) continue;
+        const sentences = content.clean.match(/[^.!?…]+[.!?…]+|[^.!?…]+$/g) || [content.clean];
+        let sentence = sentences.find(item => terms.every(term => normalizeText(item).includes(term)))
+          || sentences.find(item => terms.some(term => normalizeText(item).includes(term))) || content.clean;
+        sentence = sentence.trim();
+        if (sentence.length > 360) {
+          const normalized = normalizeText(sentence);
+          const matchAt = Math.min(...terms.map(term => normalized.indexOf(term)).filter(offset => offset >= 0));
+          const from = Math.max(0, Math.min(sentence.length - 350, matchAt - 100));
+          sentence = (from ? "…" : "") + sentence.slice(from, from + 350).trim() + (from + 350 < sentence.length ? "…" : "");
+        }
+        matches.push({ ...batch[i].note, sentence });
+      }
+      if (start + 12 < records.length && matches.length < limit) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    return matches;
+  }
+  async searchContentFor(file) {
+    const path = file.path;
+    const stamp = file.stat?.mtime + ":" + file.stat?.size;
+    const cached = this.contentCache.get(path);
+    if (cached && cached.stamp === stamp) {
+      this.contentCache.delete(path);
+      this.contentCache.set(path, cached);
+      return cached;
+    }
+    const markdown = await this.app.vault.cachedRead(file);
+    const clean = markdown
+      .replace(/^\uFEFF?---[^\S\r\n]*\r?\n[\s\S]*?\r?\n---[^\S\r\n]*(?:\r?\n|$)/, "")
+      .replace(/^---[^\S\r\n]*\r?\n[\s\S]*?\r?\n---[^\S\r\n]*(?:\r?\n|$)/, "")
+      .replace(/<!-- mini-indice-inicio -->[\s\S]*?<!-- mini-indice-fim -->/g, "")
+      .replace(/^>\s*\[!bible-index\][^\n]*(?:\r?\n>[^\n]*)*/gm, "")
+      .replace(/^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm, " ")
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, "$1")
+      .replace(/\[\[([^\]]+)\]\]/g, "$1")
+      .replace(/^\^[-\w]+\s*$/gm, "")
+      .replace(/^#{1,6}\s+/gm, "").replace(/^>\s?/gm, "")
+      .replace(/[*_~`]/g, "").replace(/\s+/g, " ").trim();
+    const result = { stamp, clean, normalized: normalizeText(clean) };
+    // Bound both total characters and number of entries; do not retain large books.
+    if (file.path === path && stamp === file.stat?.mtime + ":" + file.stat?.size &&
+        this.app.vault.getAbstractFileByPath(path) === file && clean.length <= 150000) {
+      this.contentCache.delete(path);
+      this.contentCache.set(path, result);
+      let size = 0;
+      for (const item of this.contentCache.values()) size += item.clean.length + item.normalized.length;
+      while (this.contentCache.size > 96 || size > 2000000) {
+        const oldest = this.contentCache.keys().next().value;
+        const item = this.contentCache.get(oldest);
+        size -= item.clean.length + item.normalized.length;
+        this.contentCache.delete(oldest);
       }
     }
-
-    return matches.sort((a, b) => a.section.localeCompare(b.section, 'pt-BR') || a.title.localeCompare(b.title, 'pt-BR'));
+    return result;
   }
   sortedReferences(references) {
     return [...references].sort(
@@ -594,16 +596,7 @@ var BibleIndex = class {
       entry.notes.set(file.path, note);
     }
   }
-  async sentencesFor(file) {
-    var _a;
-    const cached = this.contentCache.get(file.path);
-    if (cached) return cached;
-    const markdown = await this.app.vault.cachedRead(file);
-    const plainText2 = markdown.replace(/^---\s*\n[\s\S]*?\n---\s*\n?/, "").replace(/<!-- mini-indice-inicio -->[\s\S]*?<!-- mini-indice-fim -->/g, "").replace(/```[\s\S]*?```/g, " ").replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, "$1").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/^\^[-\w]+\s*$/gm, "").replace(/^#{1,6}\s+/gm, "").replace(/^>\s?/gm, "").replace(/[*_~`]/g, "").replace(/\s+/g, " ").trim();
-    const sentences = ((_a = plainText2.match(/[^.!?…]+[.!?…]+|[^.!?…]+$/g)) != null ? _a : []).map((sentence) => sentence.trim()).filter(Boolean).map((sentence) => sentence.length > 320 ? `${sentence.slice(0, 317).trimEnd()}\u2026` : sentence);
-    this.contentCache.set(file.path, sentences);
-    return sentences;
-  }
+
 };
 var BibleIndexManager = class {
   constructor(app) {
@@ -636,6 +629,12 @@ var BibleIndexManager = class {
     for (const index of this.indexes.values()) {
       if (index.renameFile(file, oldPath)) this.queueNotification(index);
     }
+  }
+  unload() {
+    if (this.notifyTimer != null) window.clearTimeout(this.notifyTimer);
+    this.notifyTimer = null;
+    this.changedIndexes.clear();
+    this.indexes.clear();
   }
   queueNotification(index) {
     this.changedIndexes.add(index);
@@ -747,6 +746,18 @@ var BibleIndexView = class extends import_obsidian.MarkdownRenderChild {
     // A escolha individual continua disponível durante a sessão.
     this.selectedBook = BIBLE_INDEX_HOME;
     this.visibleCount = config.pageSize;
+    const saved = indiceNightsPendingIndexState;
+    if (saved?.selectionKey === selectionKey && saved.sourcePath === sourcePath) {
+      this.selectedBook = saved.selectedBook;
+      this.search = saved.search;
+      this.contentSearch = saved.contentSearch;
+      this.visibleCount = saved.visibleCount;
+      indiceNightsPendingIndexState = null;
+    }
+  }
+  captureViewState() {
+    return { selectionKey: this.selectionKey, selectedBook: this.selectedBook, search: this.search,
+      contentSearch: this.contentSearch, visibleCount: this.visibleCount };
   }
   onload() {
     this.buildLayout();
@@ -757,6 +768,8 @@ var BibleIndexView = class extends import_obsidian.MarkdownRenderChild {
     if (this.searchTimer != null) window.clearTimeout(this.searchTimer);
     (_a = this.unsubscribe) == null ? void 0 : _a.call(this);
     this.unsubscribe = null;
+    this.contentSearchRequest += 1;
+    this.resultsEl = null;
   }
   buildLayout() {
     this.containerEl.empty();
@@ -982,7 +995,13 @@ var BibleIndexView = class extends import_obsidian.MarkdownRenderChild {
         inputmode: "search"
       }
     });
+    searchInput.value = this.search;
+    modeCheckbox.checked = this.contentSearch;
+    selector.toggleClass("is-disabled", this.contentSearch);
+    selectorButton.disabled = this.contentSearch;
+    if (this.contentSearch) searchInput.placeholder = "Digite uma palavra ou expressão encontrada nas notas…";
     searchInput.addEventListener("input", () => {
+      this.contentSearchRequest += 1;
       this.search = searchInput.value;
       this.visibleCount = this.config.pageSize;
       if (this.searchTimer != null) window.clearTimeout(this.searchTimer);
@@ -1282,11 +1301,20 @@ var BibleIndexView = class extends import_obsidian.MarkdownRenderChild {
       return;
     }
     this.resultsEl.createEl("p", { text: "Pesquisando no conte\xFAdo das notas\u2026", cls: "bri-empty" });
-    const matches = await this.index.searchNoteContents(query, 500);
+    let matches;
+    try {
+      matches = await this.index.searchNoteContents(query, 500, () => request !== this.contentSearchRequest || !this.resultsEl);
+    } catch (error) {
+      if (request !== this.contentSearchRequest || !this.resultsEl) return;
+      this.resultsEl.empty();
+      this.resultsEl.createEl("p", { text: "Não foi possível concluir a pesquisa. Tente novamente.", cls: "bri-empty" });
+      console.warn("Indice Nights: falha na pesquisa", error);
+      return;
+    }
     if (request !== this.contentSearchRequest || !this.resultsEl) return;
     this.resultsEl.empty();
     this.resultsEl.createDiv({
-      text: `\u{1F4DD} ${matches.length} nota(s) encontrada(s) para \u201C${query}\u201D`,
+      text: `\u{1F4DD} ${matches.length === 500 ? "500 (limite)" : matches.length} nota(s) encontrada(s) para \u201C${query}\u201D`,
       cls: "bri-search-status"
     });
     if (matches.length === 0) {
@@ -1304,7 +1332,7 @@ var BibleIndexView = class extends import_obsidian.MarkdownRenderChild {
       });
       link.addEventListener("click", (event) => {
         event.preventDefault();
-        void this.app.workspace.openLinkText(match.path, this.sourcePath, import_obsidian.Keymap.isModEvent(event));
+        void openCitationTarget(this.app, match.path, null, this.sourcePath, import_obsidian.Keymap.isModEvent(event), this.captureViewState());
       });
       card.createEl("p", { text: match.sentence, cls: "bri-content-sentence" });
     }
@@ -1354,7 +1382,8 @@ var BibleIndexView = class extends import_obsidian.MarkdownRenderChild {
           note.path,
           item.reference,
           this.sourcePath,
-          import_obsidian.Keymap.isModEvent(event)
+          import_obsidian.Keymap.isModEvent(event),
+          this.captureViewState()
         );
       });
     }
@@ -1416,14 +1445,37 @@ function epubJoinPath(baseDir, href) {
 function epubXmlLocalElements(root, localName) {
   return Array.from(root.getElementsByTagNameNS("*", localName));
 }
-async function epubInflateRaw(bytes) {
+const EPUB_MAX_ARCHIVE = 100 * 1024 * 1024;
+const EPUB_MAX_ENTRY = 16 * 1024 * 1024;
+const EPUB_MAX_EXPANDED = 120 * 1024 * 1024;
+async function epubInflateRaw(bytes, expectedSize) {
   if (typeof DecompressionStream === "undefined") {
     throw new Error("Este dispositivo não oferece o descompactador necessário para importar EPUB.");
   }
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > expectedSize || total > EPUB_MAX_ENTRY) {
+        await reader.cancel();
+        throw new Error("EPUB inválido: conteúdo descompactado excede o tamanho declarado.");
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  if (total !== expectedSize) throw new Error("EPUB inválido: tamanho descompactado incorreto.");
+  const result = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; }
+  return result;
 }
 async function epubReadZip(arrayBuffer) {
+  if (arrayBuffer.byteLength > EPUB_MAX_ARCHIVE) throw new Error("EPUB excede o limite de 100 MB.");
   const bytes = new Uint8Array(arrayBuffer);
   const view = new DataView(arrayBuffer);
   const decoder = new TextDecoder("utf-8");
@@ -1431,7 +1483,7 @@ async function epubReadZip(arrayBuffer) {
   const minimum = Math.max(0, bytes.length - 65557);
 
   for (let offset = bytes.length - 22; offset >= minimum; offset -= 1) {
-    if (view.getUint32(offset, true) === 0x06054b50) {
+    if (view.getUint32(offset, true) === 0x06054b50 && offset + 22 + view.getUint16(offset + 20, true) === bytes.length) {
       eocd = offset;
       break;
     }
@@ -1441,11 +1493,16 @@ async function epubReadZip(arrayBuffer) {
 
   const entriesCount = view.getUint16(eocd + 10, true);
   const centralOffset = view.getUint32(eocd + 16, true);
+  const centralEnd = centralOffset + view.getUint32(eocd + 12, true);
+  if (view.getUint16(eocd + 4, true) !== 0 || view.getUint16(eocd + 6, true) !== 0 ||
+      view.getUint16(eocd + 8, true) !== entriesCount || entriesCount > 10000 ||
+      centralEnd > eocd) throw new Error("EPUB inválido: diretório ZIP fora dos limites.");
+  let expanded = 0;
   const entries = /* @__PURE__ */ new Map();
   let cursor = centralOffset;
 
   for (let index = 0; index < entriesCount; index += 1) {
-    if (view.getUint32(cursor, true) !== 0x02014b50) {
+    if (cursor + 46 > centralEnd || view.getUint32(cursor, true) !== 0x02014b50) {
       throw new Error("EPUB inválido: entrada ZIP corrompida.");
     }
 
@@ -1456,8 +1513,15 @@ async function epubReadZip(arrayBuffer) {
     const extraLength = view.getUint16(cursor + 30, true);
     const commentLength = view.getUint16(cursor + 32, true);
     const localOffset = view.getUint32(cursor + 42, true);
+    if (cursor + 46 + nameLength + extraLength + commentLength > centralEnd || localOffset + 30 > centralOffset ||
+        (view.getUint16(cursor + 8, true) & 1)) throw new Error("EPUB inválido: entrada ZIP fora dos limites ou criptografada.");
+    expanded += uncompressedSize;
+    if (uncompressedSize > EPUB_MAX_ENTRY || expanded > EPUB_MAX_EXPANDED) throw new Error("EPUB excede os limites de descompactação.");
     const nameBytes = bytes.slice(cursor + 46, cursor + 46 + nameLength);
-    const name = epubNormalizePath(decoder.decode(nameBytes));
+    const rawName = decoder.decode(nameBytes);
+    if (rawName.split(/[\\/]/).includes("..") || /^[\\/]/.test(rawName)) throw new Error("EPUB inválido: caminho ZIP inseguro.");
+    const name = epubNormalizePath(rawName);
+    if (entries.has(name)) throw new Error("EPUB inválido: entrada ZIP duplicada.");
 
     entries.set(name, {
       name,
@@ -1487,18 +1551,25 @@ async function epubReadZip(arrayBuffer) {
     const localNameLength = view.getUint16(localOffset + 26, true);
     const localExtraLength = view.getUint16(localOffset + 28, true);
     const dataStart = localOffset + 30 + localNameLength + localExtraLength;
-    const compressed = bytes.slice(dataStart, dataStart + entry.compressedSize);
+    if (dataStart + entry.compressedSize > centralOffset || dataStart < localOffset ||
+        view.getUint16(localOffset + 8, true) !== entry.method) throw new Error("EPUB inválido: dados ZIP fora dos limites.");
+    const compressed = bytes.subarray(dataStart, dataStart + entry.compressedSize);
 
     let result;
     if (entry.method === 0) {
       result = compressed;
     } else if (entry.method === 8) {
-      result = await epubInflateRaw(compressed);
+      result = await epubInflateRaw(compressed, entry.uncompressedSize);
     } else {
       throw new Error(`Método de compactação EPUB não suportado (${entry.method}).`);
     }
 
-    cache.set(normalized, result);
+    if (result.byteLength !== entry.uncompressedSize) throw new Error("EPUB inválido: tamanho da entrada incorreto.");
+    // Cache only small repeated reads; chapters should not remain in memory.
+    if (result.byteLength <= 128 * 1024) {
+      if (cache.size >= 16) cache.delete(cache.keys().next().value);
+      cache.set(normalized, result);
+    }
     return result;
   };
 
@@ -1545,7 +1616,7 @@ function epubHtmlToMarkdown(html, fallbackTitle) {
 
   for (const element of blockElements) {
     // Evita duplicar texto de <li><p>...</p></li>.
-    if (element.tagName.toLowerCase() === "p" && element.closest("li")) continue;
+    if (element.parentElement?.closest("li, blockquote")) continue;
 
     const text = epubElementText(element);
     if (!text) continue;
@@ -1575,6 +1646,7 @@ function epubHtmlToMarkdown(html, fallbackTitle) {
   };
 }
 async function importEpubToVault(app, file) {
+  if (file.size > EPUB_MAX_ARCHIVE) throw new Error("EPUB excede o limite de 100 MB.");
   const archive = await epubReadZip(await file.arrayBuffer());
 
   const containerXml = await archive.readText("META-INF/container.xml");
@@ -2195,24 +2267,15 @@ function cueText(lines) {
 }
 function vttParaParagrafos(vtt) {
   const cues = [];
-  let current = [];
-  const flush = () => {
-    const text = cueText(current);
-    current = [];
-    if (text && cues.at(-1) !== text) cues.push(text);
-  };
-  for (const rawLine of vtt.replace(/^\uFEFF/, "").split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) {
-      flush();
-      continue;
-    }
-    if (/^(WEBVTT|NOTE|STYLE|REGION)(?:\s|$)/i.test(line)) continue;
-    if (/^\d+$/.test(line) && current.length === 0) continue;
-    if (/^\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}\s+-->/.test(line)) continue;
-    current.push(line);
+  const blocks = vtt.replace(/^\uFEFF/, "").split(/\r?\n[ \t]*\r?\n/);
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/).map(line => line.trim());
+    if (/^(NOTE|STYLE|REGION)(?:\s|$)/i.test(lines[0] || "")) continue;
+    const timing = lines.findIndex(line => /^\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}\s+-->/.test(line));
+    if (timing < 0) continue;
+    const text = cueText(lines.slice(timing + 1)).replace(/<\d{1,2}:\d{2}(?::\d{2})?\.\d{3}>/g, "").trim();
+    if (text && cues[cues.length - 1] !== text) cues.push(text);
   }
-  flush();
   const paragraphs = [];
   let paragraph = "";
   const endsSentence = (text) => /[.!?…][”'’"]?$/.test(text.trim());
@@ -2541,6 +2604,7 @@ var SourceTranscriptService = class {
       new import_obsidian3.Notice("J\xE1 existe uma atualiza\xE7\xE3o de transcri\xE7\xF5es em andamento.");
       return;
     }
+    this.downloading = true;
     try {
       await this.applySeriesMigrations();
     } catch (e) {
@@ -2563,9 +2627,9 @@ var SourceTranscriptService = class {
     });
     if (selected.length === 0) {
       new import_obsidian3.Notice("Ative pelo menos uma cole\xE7\xE3o de transcri\xE7\xF5es.");
+      this.downloading = false;
       return;
     }
-    this.downloading = true;
     const progress = new import_obsidian3.Notice("Verificando novas transcri\xE7\xF5es\u2026", 0);
     let created = 0;
     let skipped = 0;
@@ -2597,7 +2661,12 @@ var SourceTranscriptService = class {
           progress.setMessage(`${category.name}: ${mediaIndex + 1}/${mediaItems.length} \u2014 ${media.title}`);
           const existingFile = existing.get(id);
           if (existingFile) {
-            if (await this.syncNote(existingFile)) updatedMiniIndexes += 1;
+            try {
+              if (await this.syncNote(existingFile)) updatedMiniIndexes += 1;
+            } catch (error) {
+              errors += 1;
+              console.warn("Indice Nights: não foi possível revisar nota existente", existingFile.path, error);
+            }
             skipped += 1;
             continue;
           }
@@ -3556,39 +3625,59 @@ var NoteSyncService = class {
     this.app = app;
     __publicField(this, "timers", /* @__PURE__ */ new Map());
     __publicField(this, "busy", /* @__PURE__ */ new Set());
+    this.stopped = false;
   }
   schedule(file) {
-    if (!this.isManagedFile(file)) return;
+    if (this.stopped || !this.isManagedFile(file)) return;
     const previous = this.timers.get(file.path);
     if (previous != null) window.clearTimeout(previous);
     const timer = window.setTimeout(() => {
       this.timers.delete(file.path);
-      void this.syncFile(file);
+      void this.syncFile(file).catch(error => console.warn("Indice Nights: sincronização de nota falhou", file.path, error));
     }, 3500);
     this.timers.set(file.path, timer);
   }
+  forgetPath(path) {
+    const timer = this.timers.get(path);
+    if (timer != null) window.clearTimeout(timer);
+    this.timers.delete(path);
+  }
   async syncFile(file) {
     var _a;
-    if (this.busy.has(file.path)) return false;
-    this.busy.add(file.path);
+    const path = file.path;
+    if (this.stopped || this.app.vault.getAbstractFileByPath(path) !== file) return false;
+    if (this.busy.has(path)) {
+      this.schedule(file);
+      return false;
+    }
+    this.busy.add(path);
     let changed = false;
     try {
       const original = await this.app.vault.read(file);
       const rawFrontmatterForType = this.app.metadataCache.getFileCache(file)?.frontmatter;
       const isBook = isRecord(rawFrontmatterForType) && rawFrontmatterForType.indice_nights_tipo === "livro";
-      const synchronized = isBook
-        ? prepareBookStudyContent(original)
-        : synchronizeMiniIndex(original);
+      const prepare = isBook ? prepareBookStudyContent : synchronizeMiniIndex;
+      let synchronized = prepare(original);
+      if (this.stopped || file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) return false;
       if (synchronized.content !== original) {
-        await this.app.vault.modify(file, synchronized.content);
-        changed = true;
+        await this.app.vault.process(file, current => {
+          if (this.stopped || file.path !== path) return current;
+          synchronized = prepare(current);
+          changed = synchronized.content !== current;
+          return synchronized.content;
+        });
+      }
+      if (this.stopped || file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) return changed;
+      if (await this.app.vault.read(file) !== synchronized.content) {
+        this.schedule(file);
+        return changed;
       }
       const rawFrontmatter = (_a = this.app.metadataCache.getFileCache(file)) == null ? void 0 : _a.frontmatter;
       const frontmatter = isRecord(rawFrontmatter) ? rawFrontmatter : {};
       const expectedTexts = synchronized.references.map((reference) => reference.display);
       const currentTexts = propertyValues(frontmatter.textos);
-      const hasTexts = Object.hasOwn(frontmatter, "textos");
-      const hasRemovedProperties = Object.hasOwn(frontmatter, "categoria") || Object.hasOwn(frontmatter, "subcategoria") || Object.hasOwn(frontmatter, "id_jw");
+      const hasTexts = __hasOwnProp.call(frontmatter, "textos");
+      const hasRemovedProperties = __hasOwnProp.call(frontmatter, "categoria") || __hasOwnProp.call(frontmatter, "subcategoria") || __hasOwnProp.call(frontmatter, "id_jw");
       const needsTexts = expectedTexts.length > 0 || hasTexts;
       if (hasRemovedProperties || needsTexts && !sameValues(currentTexts, expectedTexts)) {
         await this.app.fileManager.processFrontMatter(file, (properties) => {
@@ -3604,10 +3693,11 @@ var NoteSyncService = class {
       }
       return changed;
     } finally {
-      this.busy.delete(file.path);
+      this.busy.delete(path);
     }
   }
   unload() {
+    this.stopped = true;
     for (const timer of this.timers.values()) window.clearTimeout(timer);
     this.timers.clear();
   }
@@ -3621,7 +3711,7 @@ var NoteSyncService = class {
       typeof rawFrontmatter.id_origem === "string" ||
       typeof rawFrontmatter.id_jw === "string" ||
       typeof rawFrontmatter.id_remoto === "string" ||
-      Object.hasOwn(rawFrontmatter, "textos");
+      __hasOwnProp.call(rawFrontmatter, "textos");
   }
 };
 
@@ -3821,7 +3911,12 @@ var RemoteDriveTranscriptService = class {
         const remoteId = `google-drive:${file.id}`;
         const existingFile = existing.get(remoteId);
         if (existingFile) {
-          if (await this.syncNote(existingFile)) synchronized += 1;
+          try {
+            if (await this.syncNote(existingFile)) synchronized += 1;
+          } catch (error) {
+            errors += 1;
+            console.warn("Indice Nights: não foi possível revisar nota importada", existingFile.path, error);
+          }
           skipped += 1;
           continue;
         }
@@ -4073,6 +4168,7 @@ var ContextoBiblicoView = class extends import_obsidian6.ItemView {
       if (reference) {
         requestedBlockId = await citationBlockFor(this.app, file.path, reference);
         if (requestedBlockId) {
+          content = this.stripFrontmatter(await this.app.vault.cachedRead(file));
           const marker = `<span class="in-context-citation-anchor" data-citation-anchor="${requestedBlockId}"></span>`;
           const blockLine = new RegExp(`(^|\\n)(\\^${requestedBlockId.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")}\\s*(?:\\n|$))`);
           content = content.replace(blockLine, `$1${marker}\\n$2`);
@@ -4778,6 +4874,7 @@ var IndiceNightsPlugin = class extends import_obsidian6.Plugin {
       this.indexManager.updateFile(file);
     }));
     this.registerEvent(this.app.workspace.on("layout-change", () => {
+      indiceNightsRefreshBackButton(this.app);
       this.updateTranscriptViewClasses();
     }));
     window.setTimeout(() => {
@@ -4787,12 +4884,20 @@ var IndiceNightsPlugin = class extends import_obsidian6.Plugin {
       if (file instanceof import_obsidian6.TFile) this.noteSyncService.schedule(file);
     }));
     this.registerEvent(this.app.vault.on("delete", (file) => {
-      if (file instanceof import_obsidian6.TFile) this.indexManager.removePath(file.path);
+      if (file instanceof import_obsidian6.TFile) {
+        this.noteSyncService.forgetPath(file.path);
+        this.indexManager.removePath(file.path);
+      }
     }));
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
-      if (file instanceof import_obsidian6.TFile) this.indexManager.renameFile(file, oldPath);
+      if (file instanceof import_obsidian6.TFile) {
+        this.noteSyncService.forgetPath(oldPath);
+        this.indexManager.renameFile(file, oldPath);
+        this.noteSyncService.schedule(file);
+      }
     }));
     this.registerEvent(this.app.workspace.on("file-open", (file) => {
+      indiceNightsRefreshBackButton(this.app);
       if (file) {
         try {
           this.noteSyncService.schedule(file);
@@ -4835,6 +4940,9 @@ var IndiceNightsPlugin = class extends import_obsidian6.Plugin {
   onunload() {
     var _a;
     this.workspaceReady = false;
+    indiceNightsClearReturn();
+    indiceNightsPendingIndexState = null;
+    this.indexManager?.unload();
 
     if (this.startupTimer) {
       window.clearTimeout(this.startupTimer);
@@ -4874,28 +4982,9 @@ var IndiceNightsPlugin = class extends import_obsidian6.Plugin {
     let updated = 0;
 
     for (const file of books) {
+      if (!this.workspaceReady && this.noteSyncService.stopped) break;
       try {
-        const original = await this.app.vault.read(file);
-        const prepared = prepareBookStudyContent(original);
-        let changed = false;
-
-        if (prepared.content !== original) {
-          await this.app.vault.modify(file, prepared.content);
-          changed = true;
-        }
-
-        const currentFrontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
-        const expectedTexts = prepared.references.map((reference) => reference.display);
-        const currentTexts = propertyValues(currentFrontmatter.textos);
-
-        if (!sameValues(currentTexts, expectedTexts)) {
-          await this.app.fileManager.processFrontMatter(file, (properties) => {
-            properties.textos = expectedTexts;
-          });
-          changed = true;
-        }
-
-        if (changed) updated += 1;
+        if (await this.noteSyncService.syncFile(file)) updated += 1;
       } catch (error) {
         console.error("Indice Nights: falha ao preparar livro para estudo", file.path, error);
       }
@@ -4911,52 +5000,83 @@ var IndiceNightsPlugin = class extends import_obsidian6.Plugin {
     return { total: books.length, updated };
   }
   async updateTestVersion() {
-    const files = ["main.js", "manifest.json", "styles.css"];
-    const baseUrl = "https://raw.githubusercontent.com/thenights20/obsidian-bible-reference-index/dev";
-    const cacheBust = Date.now();
-
+    if (this.updatingTestVersion) {
+      new import_obsidian6.Notice("Já existe uma atualização em andamento.");
+      return;
+    }
+    this.updatingTestVersion = true;
+    const files = ["main.js", "styles.css", "manifest.json"];
+    const repo = "thenights20/obsidian-bible-reference-index";
+    const pluginDir = this.app.vault.configDir + "/plugins/" + this.manifest.id;
+    const adapter = this.app.vault.adapter;
+    const backups = new Map();
+    const attempted = [];
     try {
       new import_obsidian6.Notice("Índice Nights: verificando a versão de teste…", 2500);
+      const head = await import_obsidian6.requestUrl({ url: "https://api.github.com/repos/" + repo + "/commits/dev", method: "GET", headers: { Accept: "application/vnd.github+json" } });
+      const sha = head.json?.sha;
+      if (!/^[a-f0-9]{40}$/.test(sha || "")) throw new Error("Não foi possível identificar o commit da versão de teste.");
+      const base = "https://raw.githubusercontent.com/" + repo + "/" + sha + "/";
       const downloaded = {};
-
-      for (const fileName of files) {
-        const response = await fetch(baseUrl + "/" + fileName + "?v=" + cacheBust, { cache: "no-store" });
-        if (!response.ok) {
-          throw new Error("Falha ao baixar " + fileName + ": HTTP " + response.status);
+      for (const name of files) {
+        const response = await import_obsidian6.requestUrl({ url: base + name, method: "GET" });
+        if (response.status !== 200 || !response.text || response.text.length > 5 * 1024 * 1024) throw new Error("Arquivo de teste inválido: " + name);
+        downloaded[name] = response.text;
+      }
+      const manifest = JSON.parse(downloaded["manifest.json"]);
+      if (manifest.id !== this.manifest.id || !/^\d+\.\d+\.\d+-beta\.\d+$/.test(manifest.version || "") || manifest.isDesktopOnly !== false)
+        throw new Error("Manifest beta incompatível.");
+      const versionParts = value => String(value).match(/\d+/g)?.map(Number) || [];
+      const compareVersion = (a, b) => {
+        const x = versionParts(a), y = versionParts(b);
+        for (let i = 0; i < Math.max(x.length, y.length); i++) {
+          const difference = (x[i] ?? Number.MAX_SAFE_INTEGER) - (y[i] ?? Number.MAX_SAFE_INTEGER);
+          if (difference) return difference;
         }
-        downloaded[fileName] = await response.text();
+        return 0;
+      };
+      if (compareVersion(manifest.version, this.manifest.version) <= 0) {
+        new import_obsidian6.Notice("A versão de teste disponível não é mais recente que a instalada.");
+        return;
       }
-
-      const nextManifest = JSON.parse(downloaded["manifest.json"]);
-      if (nextManifest.id !== this.manifest.id) {
-        throw new Error("O manifest da versão de teste pertence a outro plugin.");
+      if (typeof import_obsidian6.requireApiVersion === "function" &&
+          manifest.minAppVersion && !import_obsidian6.requireApiVersion(manifest.minAppVersion)) throw new Error("Atualize o Obsidian antes de instalar esta beta.");
+      if (!downloaded["main.js"].includes("IndiceNightsPlugin") || !downloaded["styles.css"].includes(".bri-root"))
+        throw new Error("Arquivos da versão de teste não passaram na validação básica.");
+      // Read all originals before any write; change manifest last. Never touch data.json.
+      for (const name of files) backups.set(name, await adapter.read(pluginDir + "/" + name));
+      for (const name of files) {
+        attempted.push(name);
+        await adapter.write(pluginDir + "/" + name, downloaded[name]);
+        if (await adapter.read(pluginDir + "/" + name) !== downloaded[name]) throw new Error("Falha na verificação de " + name);
       }
-
-      if (!downloaded["main.js"].includes("IndiceNightsPlugin") && !downloaded["main.js"].includes("Índice Nights")) {
-        throw new Error("main.js da versão de teste não passou na validação básica.");
-      }
-
-      const pluginDir = this.app.vault.configDir + "/plugins/" + this.manifest.id;
-      for (const fileName of files) {
-        await this.app.vault.adapter.write(pluginDir + "/" + fileName, downloaded[fileName]);
-      }
-
-      const version = nextManifest.version ?? "nova";
-      new import_obsidian6.Notice(
-        "Índice Nights " + version + " de teste instalada. Recarregue o Obsidian para aplicar.",
-        7000
-      );
+      new import_obsidian6.Notice("Índice Nights " + manifest.version + " de teste instalada. Recarregue o Obsidian para aplicar.", 7000);
     } catch (error) {
+      let rollbackFailed = false;
+      for (const name of attempted.reverse()) {
+        try {
+          await adapter.write(pluginDir + "/" + name, backups.get(name));
+          if (await adapter.read(pluginDir + "/" + name) !== backups.get(name)) throw new Error("Falha na verificação da restauração");
+        } catch (restoreError) {
+          rollbackFailed = true;
+          console.error("Indice Nights: falha na restauração", name, restoreError);
+        }
+      }
       console.error("Índice Nights: falha ao atualizar versão de teste", error);
-      new import_obsidian6.Notice(
-        "Não foi possível atualizar a versão de teste: " + (error instanceof Error ? error.message : String(error)),
-        8000
-      );
-    }
+      new import_obsidian6.Notice(rollbackFailed ? "Falha na atualização e na restauração. Reinstale os três arquivos da versão anterior." :
+        "Não foi possível atualizar a versão de teste: " + (error instanceof Error ? error.message : String(error)), 8000);
+    } finally { this.updatingTestVersion = false; }
   }
 
   async saveSettings() {
-    await this.saveData({ ...this.settings, deviceSelections: this.selectionData });
+    const data = JSON.parse(JSON.stringify({ ...this.settings, deviceSelections: this.selectionData }));
+    const queued = (this.settingsSaveQueue || Promise.resolve()).catch(() => {}).then(() => this.saveData(data));
+    this.settingsSaveQueue = queued;
+    try { await queued; }
+    catch (error) {
+      console.error("Indice Nights: falha ao salvar configurações", error);
+      new import_obsidian6.Notice("Não foi possível salvar as configurações do Índice Nights.");
+    }
   }
   async loadSettings() {
     var _a;
